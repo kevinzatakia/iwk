@@ -195,6 +195,11 @@
     <!-- ============ VIEW 4: CLIENT DASHBOARD ============ -->
     <section id="client-dashboard-view" class="pv" hidden>
 
+      <div class="portal-offlinebar" id="offlineBar" role="status" hidden>
+        <span id="offlineBarText"></span>
+        <button type="button" class="linkbtn" id="offlineBarBtn">Saved policies</button>
+      </div>
+
       <!-- ============ TAB: HOME ============ -->
       <div class="ptab" id="tab-home">
         <div class="portal-welcome">
@@ -273,6 +278,17 @@
         <div class="portal-welcome">
           <h2>Documents</h2>
           <p>Your policies, uploads and archive.</p>
+        </div>
+
+        <!-- Copies kept on this device (js/portal-offline.js); shown once there is one -->
+        <div class="portal-folder" id="savedFolder" hidden>
+          <div class="portal-folder-head">
+            <h3>Saved policies</h3>
+            <span class="portal-folder-sub">On this device. They open without internet, and are removed when you log out.</span>
+            <span class="portal-folder-sub" id="savedHint" hidden>On iPhone, tap Share, then “Add to Home Screen”, and save your
+              policies from there. Safari may clear saved policies after about a week without a visit.</span>
+          </div>
+          <ul class="portal-doclist" id="savedList"></ul>
         </div>
 
         <div class="portal-folder" id="policiesFolder">
@@ -745,6 +761,24 @@
   </div>
 
   <!-- Generic confirm dialog (policy delete, etc.). -->
+  <!-- Viewer for saved policies (works without internet) -->
+  <div class="portal-offline-viewer" id="offlineViewer" role="dialog" aria-modal="true" aria-labelledby="offlineTitle" hidden>
+    <div class="portal-offline-head">
+      <span class="portal-offline-title" id="offlineTitle"></span>
+      <button type="button" class="btn btn-ghost" id="offlineDownload">Download</button>
+      <button type="button" class="portal-offline-close" id="offlineClose" aria-label="Close">×</button>
+    </div>
+    <div class="portal-offline-scroll" id="offlineScroll">
+      <p class="portal-offline-note" id="offlineNote" role="status" hidden></p>
+      <form class="portal-offline-pass" id="offlinePass" hidden>
+        <label class="f-label" for="offlinePassInput">Policy password</label>
+        <input class="f" id="offlinePassInput" type="password" autocomplete="off">
+        <button type="submit" class="btn btn-primary portal-block">Open</button>
+      </form>
+      <div class="portal-offline-pages" id="offlinePages"></div>
+    </div>
+  </div>
+
   <div class="pmodal" id="modalConfirm" hidden>
     <div class="pmodal-box">
       <h3 id="confirmTitle">Are you sure?</h3>
@@ -793,6 +827,7 @@
   <script src="js/jspdf.umd.min.js" defer></script>
   <script src="js/jspdf.plugin.autotable.min.js" defer></script>
   <script src="js/lic-plans.js" defer></script>
+  <script src="js/portal-offline.js" defer></script>
   <script src="js/portal.js" defer></script>
   <script src="js/pwa.js" defer></script>
 </body>
