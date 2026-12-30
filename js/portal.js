@@ -33,11 +33,14 @@
   // ---- session ----
   function getEmail() { return localStorage.getItem('portalEmail'); }
   function getName() { return localStorage.getItem('portalName') || 'there'; }
-  function setSession(email, name) {
+  // Proof of login from the backend, sent with every request (see gasGet/gasUpload).
+  function getToken() { return localStorage.getItem('portalToken') || ''; }
+  function setSession(email, name, token) {
     localStorage.setItem('portalEmail', email);
+    if (token) { localStorage.setItem('portalToken', token); } else { localStorage.removeItem('portalToken'); }
     if (name) { localStorage.setItem('portalName', name); }
   }
-  function clearSession() { localStorage.removeItem('portalEmail'); localStorage.removeItem('portalName'); }
+  function clearSession() { localStorage.removeItem('portalEmail'); localStorage.removeItem('portalName'); localStorage.removeItem('portalToken'); }
 
   // ---- GAS requests ----
   // Apps Script Web Apps send NO CORS header and 302-redirect every request, so a
@@ -187,10 +190,39 @@
     if (notConfigured()) {
       return Promise.reject(new Error('The portal backend URL is not configured yet (PORTAL_ENDPOINT in js/portal.js).'));
     }
+    var token = getToken();
     return new Promise(function (resolve, reject) {
-      jsonpQueue.push({ params: params, retryable: isRetryableRead(params), resolve: resolve, reject: reject });
+      jsonpQueue.push({ params: withToken(params, token), retryable: isRetryableRead(params), resolve: resolve, reject: reject });
       pumpJsonpQueue();
+    }).then(function (data) {
+      if (data && data.code === 'AUTH') {
+        // Let the caller finish first, then send them to the login page.
+        if (getEmail() && getToken() === token) { setTimeout(function () { sessionExpired(token); }, 0); }
+        throw new Error('Please log in again.');
+      }
+      return data;
     });
+  }
+
+  function withToken(params, token) {
+    if (!token) { return params; }
+    var out = { token: token };
+    Object.keys(params).forEach(function (k) { out[k] = params[k]; });
+    return out;
+  }
+
+  // The backend no longer accepts this login (expired, PIN changed, or signed in
+  // before login tokens existed): forget it and ask for the PIN again.
+  function sessionExpired(token) {
+    if (!getEmail() || getToken() !== token) { return; } // already handled
+    var email = getEmail();
+    stopNotifPolling();
+    clearSession();
+    document.querySelectorAll('.pmodal').forEach(function (m) { m.hidden = true; });
+    $('logEmail').value = email;
+    $('logPin').value = '';
+    showView('login-view');
+    status('err', 'For your security, please log in again with your PIN.');
   }
 
   // no-cors POST for uploads. Resolves once Apps Script has processed the request;
@@ -203,7 +235,7 @@
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(withToken(payload, getToken()))
     });
   }
 
@@ -273,9 +305,16 @@
     gasGet({ action: 'register', firstName: first, lastName: last, email: email, phone: phone, dob: dob, pin: pin })
       .then(function (data) {
         if (data && data.status === 'success') {
-          setSession(email, first);
+          setSession(email, first, data.token);
           status('ok', 'Account created — welcome!');
           route();
+        } else if (data && data.status === 'verify') {
+          // This email already has records with Kevin: prove it with an emailed code.
+          resetEmail = email;
+          showForgotStep(true);
+          $('resetSent').textContent = 'Your account is almost ready. We sent a 6-digit code to ' + email +
+            ' to confirm it is yours. Enter it here and choose your PIN. The code works for 10 minutes; check spam too.';
+          showView('forgot-view');
         } else {
           fieldErr(err, (data && data.message) || 'Could not register. Please try again.');
         }
@@ -299,7 +338,7 @@
     gasGet({ action: 'login', email: email, pin: pin })
       .then(function (data) {
         if (data && data.status === 'success') {
-          setSession(email, data.firstName || '');
+          setSession(email, data.firstName || '', data.token);
           route();
         } else {
           fieldErr(err, (data && data.message) || 'Incorrect email or PIN.');
