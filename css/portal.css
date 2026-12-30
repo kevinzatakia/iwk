@@ -223,6 +223,29 @@ body.portal { min-height: 100vh; }
 .pmodal-close { position: absolute; top: 12px; right: 14px; background: none; border: none; font-size: 26px; line-height: 1; cursor: pointer; color: var(--ink-mute); }
 .pmodal-close:hover { color: var(--ink); }
 
+/* "Add to iPhone" steps: small drawings of the iPhone buttons to tap */
+.ios-steps { margin: 0; padding-left: 22px; }
+.ios-steps li { margin-top: 16px; padding-left: 4px; }
+.ios-steps li::marker { font-weight: 700; color: var(--green); }
+.ios-pic { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px; border-radius: 14px; background: #f2f2f7; color: #1c1c1e; font-size: 14px; }
+.ios-pic svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ios-url { flex: 1; min-width: 0; padding: 8px 12px; border-radius: 999px; background: #fff; color: #6c6c70; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ios-dots, .ios-share { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%; background: #fff; }
+.ios-dots { font-size: 11px; }
+.ios-or { font-size: 12px; color: #6c6c70; }
+.ios-row { display: flex; align-items: center; gap: 10px; flex: 1; padding: 10px 12px; border-radius: 10px; background: #fff; }
+.ios-switch { position: relative; margin-left: auto; width: 40px; height: 24px; border-radius: 999px; background: #34c759; }
+.ios-switch::after { content: ""; position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; }
+.ios-add { flex: none; padding: 9px 14px; border-radius: 999px; background: #007aff; color: #fff; font-weight: 700; }
+.ios-tap { box-shadow: 0 0 0 2.5px var(--green); }
+.ios-pic-icon { flex-direction: column; gap: 4px; font-size: 12px; }
+.ios-pic-icon img { width: 52px; height: 52px; border-radius: 12px; }
+.ios-safari-first { padding: 14px; border-radius: 14px; background: #fff7e6; border: 1px solid #f2d79b; }
+.ios-safari-first .btn { margin-top: 10px; }
+.ios-safari-first .ios-copied { margin-top: 8px; }
+.ios-copied:empty { display: none; }
+@media (max-width: 400px) { .portal-navlinks { gap: 4px; } .portal-install { padding: 7px 10px; font-size: 12px; } }
+
 /* ================================================================
    Family Organizer (POC mode) — opt-in banner, toggle, and the hub.
    ================================================================ */
