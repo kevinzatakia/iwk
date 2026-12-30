@@ -175,7 +175,7 @@
   // ============================================================
   // ROUTING
   // ============================================================
-  var VIEWS = ['home-view', 'register-view', 'login-view', 'client-dashboard-view', 'admin-dashboard-view', 'life-view'];
+  var VIEWS = ['home-view', 'register-view', 'login-view', 'forgot-view', 'client-dashboard-view', 'admin-dashboard-view', 'life-view'];
 
   function setNav(view) {
     var onClient = view === 'client-dashboard-view';
@@ -263,6 +263,79 @@
       })
       .catch(function (e2) { fieldErr(err, e2.message || 'Network error. Please try again.'); })
       .then(function () { btn.disabled = false; btn.textContent = 'Log in'; });
+  });
+
+  // ============================================================
+  // FORGOT PIN — step 1 emails a 6-digit code, step 2 swaps it for a new PIN.
+  // ============================================================
+  var resetEmail = '';
+
+  function showForgotStep(sent) {
+    $('forgotForm').hidden = sent;
+    $('resetForm').hidden = !sent;
+    $('forgotErr').hidden = true;
+    $('resetErr').hidden = true;
+    $('resetForm').reset();
+  }
+
+  $('forgotOpen').addEventListener('click', function () {
+    showForgotStep(false);
+    $('fgEmail').value = $('logEmail').value.trim();
+    showView('forgot-view');
+  });
+  $('forgotAgain').addEventListener('click', function () { showForgotStep(false); });
+
+  $('forgotForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var err = $('forgotErr'); err.hidden = true;
+    var email = $('fgEmail').value.trim();
+    if (!EMAIL_RE.test(email)) { return fieldErr(err, 'Please enter a valid email address.'); }
+
+    function codeStep() {
+      resetEmail = email;
+      showForgotStep(true);
+      $('resetSent').textContent = 'If ' + email + ' is registered, a 6-digit code is on its way. It works for 10 minutes. ' +
+        'Check your spam folder too, and wait a minute before asking for another.';
+    }
+    var btn = $('forgotBtn'); btn.disabled = true; btn.textContent = 'Sending…';
+    gasGet({ action: 'requestPinReset', email: email })
+      .then(function (data) {
+        if (data && data.status === 'success') { codeStep(); }
+        else { fieldErr(err, (data && data.message) || 'Could not send the code. Please try again.'); }
+      })
+      .catch(function (e2) {
+        // A slow reply usually still means the email went out, so let them enter the code.
+        if (/timed out/.test(e2.message || '')) { codeStep(); return; }
+        fieldErr(err, e2.message || 'Network error. Please try again.');
+      })
+      .then(function () { btn.disabled = false; btn.textContent = 'Send code'; });
+  });
+
+  $('resetForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var err = $('resetErr'); err.hidden = true;
+    var code = $('fgCode').value.trim();
+    var pin = $('fgPin').value;
+    if (!/^[0-9]{6}$/.test(code)) { return fieldErr(err, 'Please enter the 6-digit code from the email.'); }
+    if (!/^[0-9]{4}$/.test(pin)) { return fieldErr(err, 'Your new PIN must be exactly 4 digits.'); }
+    if (pin !== $('fgPin2').value) { return fieldErr(err, 'The two PINs do not match.'); }
+
+    var btn = $('resetBtn'); btn.disabled = true; btn.textContent = 'Saving…';
+    gasGet({ action: 'resetPin', email: resetEmail, code: code, pin: pin })
+      .then(function (data) {
+        if (data && data.status === 'success') {
+          showForgotStep(false);
+          $('logEmail').value = resetEmail;
+          $('logPin').value = '';
+          $('loginErr').hidden = true;
+          showView('login-view');
+          status('ok', 'Your PIN has been changed. Log in with the new one.');
+        } else {
+          fieldErr(err, (data && data.message) || 'Could not change the PIN. Please try again.');
+        }
+      })
+      .catch(function (e2) { fieldErr(err, e2.message || 'Network error. Please try again.'); })
+      .then(function () { btn.disabled = false; btn.textContent = 'Save new PIN'; });
   });
 
   // ============================================================
