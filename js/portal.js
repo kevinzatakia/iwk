@@ -13,7 +13,7 @@
   var ADMIN_EMAIL = 'admin@insureitwithkevin.in';
   // "Sign in with Google" client ID (…apps.googleusercontent.com). Not a secret, and
   // must match GOOGLE_CLIENT_ID in the Apps Script. Empty = the button stays hidden.
-  var GOOGLE_CLIENT_ID = '';
+  var GOOGLE_CLIENT_ID = '268493730491-0c5dtgcn815s33t9tebfppokmh423bn5.apps.googleusercontent.com';
 
   var MAX_FILE = 5 * 1024 * 1024; // 5 MB
   var EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
