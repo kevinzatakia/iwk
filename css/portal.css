@@ -880,3 +880,6 @@ button.portal-life-polno:hover { background: var(--green-tint); }
 .portal-offline-pages { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
 .portal-offline-page { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .15); }
 .portal-offline-page canvas, .portal-offline-pages img { display: block; width: 100%; height: auto; }
+
+.portal-privacy { margin: 28px 0 0; text-align: center; font-size: 13px; }
+.portal-privacy a { color: var(--ink-soft); }
