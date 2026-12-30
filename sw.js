@@ -11,9 +11,9 @@
 // The page (js/pwa.js) reloads once when a new worker takes control, so installed
 // home-screen apps jump to the latest version by themselves.
 //
-// ── TO PUBLISH AN UPDATE: bump CACHE_NAME (e.g. v28 → v29), commit, deploy. ──────
+// ── TO PUBLISH AN UPDATE: bump CACHE_NAME (e.g. v29 → v30), commit, deploy. ──────
 
-const CACHE_NAME = 'kevin-app-v28';
+const CACHE_NAME = 'kevin-app-v29';
 const VIEWER_CACHE = 'portal-viewer-3.11.174'; // PDF viewer, filled by js/portal-offline.js
 
 const PAGE = '/portal';
