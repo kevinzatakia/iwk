@@ -43,7 +43,8 @@
   // Apps Script Web Apps send NO CORS header and 302-redirect every request, so a
   // browser fetch() can't read the reply ("Failed to fetch"). We work around that
   // two ways:
-  //   • reads  → JSONP: load the endpoint as a <script> that calls us back. Script
+  //   • reads  → fetch without cookies (see fetchOnce), with JSONP as the fallback.
+  //     JSONP: load the endpoint as a <script> that calls us back. Script
   //     tags aren't subject to CORS, so we actually get the JSON. (Requires the
   //     Apps Script domains in the page's script-src CSP.)
   //   • writes → no-cors POST: uploads carry a big base64 body that won't fit in a
@@ -118,9 +119,52 @@
     });
   }
 
+  // A single attempt over fetch(), sent WITHOUT Google sign-in cookies.
+  // JSONP <script> tags send those cookies, and when a browser is signed in to
+  // several Google accounts, Google redirects the call to /macros/u/N/… and answers
+  // "not found" ("Could not reach the server"). Signed-out calls don't hit that, and
+  // for them Apps Script does allow the page to read the reply.
+  function fetchOnce(params) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var timer;
+    var timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        reject(new Error('The request timed out. Please try again.'));
+        if (ctl) { ctl.abort(); }
+      }, JSONP_TIMEOUT);
+    });
+    var qs = Object.keys(params).map(function (k) {
+      return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+    }).join('&');
+    var call = fetch(PORTAL_ENDPOINT + '?' + qs, { credentials: 'omit', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { return r.text(); }, function () {
+        var e = new Error('Could not reach the server. Please try again.');
+        e.unreachable = true;
+        throw e;
+      })
+      .then(function (t) {
+        try { return JSON.parse(t); } catch (_) { throw new Error('The server is busy. Please try again.'); }
+      });
+    return Promise.race([call, timeout]).then(
+      function (d) { clearTimeout(timer); return d; },
+      function (e) { clearTimeout(timer); throw e; });
+  }
+
+  // fetch first; if it can't connect at all, fall back to JSONP. Only for calls that
+  // are safe to send twice (reads and login). Once JSONP has proved to be the one that
+  // works in this browser, every later call uses it.
+  var preferJsonp = !window.fetch;
+  function requestOnce(params) {
+    if (preferJsonp) { return jsonpOnce(params); }
+    return fetchOnce(params).catch(function (e) {
+      if (!e.unreachable || !(isRetryableRead(params) || params.action === 'login')) { throw e; }
+      return jsonpOnce(params).then(function (d) { preferJsonp = true; return d; });
+    });
+  }
+
   // One attempt + up to `triesLeft` backoff retries, reusing the same slot.
   function jsonpWithRetry(params, triesLeft, delay) {
-    return jsonpOnce(params).catch(function (e) {
+    return requestOnce(params).catch(function (e) {
       if (triesLeft <= 0) { throw e; }
       return new Promise(function (r) { setTimeout(r, delay); })
         .then(function () { return jsonpWithRetry(params, triesLeft - 1, delay * 2); });
