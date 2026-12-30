@@ -1,46 +1,82 @@
-// sw.js — Seamless-update worker (network-fresh, NO same-origin caching; CSP-safe)
+// sw.js — Service worker: opens the client portal without internet, and publishes updates.
 //
-// The site's strict Content-Security-Policy (connect-src has no 'self', default-src
-// 'none') blocks the service worker from fetch()-ing same-origin assets — that is
-// what broke the previous caching worker. So this worker deliberately does NOT
-// cache app files. Freshness instead comes from the network plus the
-// `Cache-Control: no-cache, must-revalidate` headers on HTML/CSS/JS. What this
-// worker provides for seamless updates:
-//   • a versioned identity (CACHE_NAME) the developer bumps to publish an update,
-//   • immediate takeover on install (skipWaiting) + control of open pages (claim),
-//   • purging of any legacy caches left behind by older workers,
-//   • push / notification handling (further below).
-// The page (js/pwa.js) listens for the new worker taking control and reloads once,
-// so already-installed home-screen apps jump to the latest version automatically —
-// no manual uninstall/reinstall.
+//   • The portal page and its own files are NETWORK-FIRST: with a working connection
+//     clients always get the live version. The stored copy is used only when the
+//     network fails or is very slow. Every other page is left to the browser.
+//   • Saved policies are NOT here. They live in IndexedDB (js/portal-offline.js), so
+//     purging caches on a release never deletes them.
+//   • Needs 'self' in connect-src of the CSP (.htaccess). Without it this worker's
+//     fetches fail, install fails, and the previous worker simply stays in place.
+//   • Push / notification handling is further below.
+// The page (js/pwa.js) reloads once when a new worker takes control, so installed
+// home-screen apps jump to the latest version by themselves.
 //
-// ── TO PUBLISH AN UPDATE: bump CACHE_NAME (e.g. v2 → v3), commit, deploy. ────────
-// The byte change makes every device detect the new worker, which then activates
-// immediately, purges old caches, and triggers the one-time reload in pwa.js.
+// ── TO PUBLISH AN UPDATE: bump CACHE_NAME (e.g. v28 → v29), commit, deploy. ──────
 
-const CACHE_NAME = 'kevin-app-v27';
+const CACHE_NAME = 'kevin-app-v28';
+const VIEWER_CACHE = 'portal-viewer-3.11.174'; // PDF viewer, filled by js/portal-offline.js
+
+const PAGE = '/portal';
+// Needed to open the portal offline: stored when the worker installs.
+const CORE = [PAGE, '/css/styles.css', '/css/portal.css', '/js/portal-offline.js', '/js/portal.js',
+  '/js/pwa.js', '/js/lic-plans.js', '/js/analytics.js', '/manifest.json', '/icons/icon-192.png'];
+// Stored the first time the portal loads them.
+const EXTRA = ['/js/jspdf.umd.min.js', '/js/jspdf.plugin.autotable.min.js'];
+const FILES = new Set(CORE.concat(EXTRA));
+const PAGE_WAIT = 5000;  // ms before a slow connection gets the stored copy
+const FILE_WAIT = 8000;
+const storedPages = new Set(); // open pages that came from the store: their files do too
 
 self.addEventListener('install', (event) => {
   self.skipWaiting(); // Activate immediately — bypass the "waiting" phase.
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((c) => c.addAll(CORE.map((u) => new Request(u, { cache: 'no-cache' }))))
+  );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    // Purge every cache that isn't the current version (kills legacy caches left
-    // by any older cache-first worker), then take control of open pages now.
+    // Purge the caches of older versions, then take control of open pages now.
     caches.keys()
-      .then((names) => Promise.all(names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n))))
+      .then((names) => Promise.all(names.filter((n) => n !== CACHE_NAME && n !== VIEWER_CACHE).map((n) => caches.delete(n))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener('fetch', (event) => {
-  // Intentional NO-OP passthrough: we never call event.respondWith() or fetch()
-  // here, so the browser fetches each resource itself (governed by
-  // script-src/style-src/img-src, which allow 'self') and always gets the live
-  // network version — nothing is cached. Calling fetch() here would be blocked by
-  // connect-src (no 'self'); that is exactly what broke the old caching worker.
+  const req = event.request;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) { return; }
+  if (req.mode === 'navigate') {
+    if (url.pathname === PAGE || url.pathname === PAGE + '.html') { networkFirst(event, PAGE, PAGE_WAIT); }
+    return;
+  }
+  if (url.pathname.startsWith('/js/pdfjs/')) {
+    event.respondWith(caches.match(url.pathname, { cacheName: VIEWER_CACHE }).then((hit) => hit || fetch(req)));
+    return;
+  }
+  if (FILES.has(url.pathname)) { networkFirst(event, url.pathname, storedPages.has(event.clientId) ? 0 : FILE_WAIT); }
 });
+
+function networkFirst(event, key, wait) {
+  const live = fetch(event.request);
+  // Keep the stored copy current, also when the slow reply arrives after `wait`.
+  event.waitUntil(live.then((res) => {
+    if (!res.ok || res.redirected) { return; }
+    const copy = res.clone();
+    return caches.open(CACHE_NAME).then((c) => c.put(key, copy));
+  }).catch(() => {}));
+  event.respondWith(caches.match(key, { cacheName: CACHE_NAME }).then((stored) => {
+    if (!stored) { return live; }
+    return Promise.race([
+      live.then((res) => (res.status >= 500 ? stored : res), () => stored),
+      new Promise((resolve) => setTimeout(() => resolve(stored), wait))
+    ]).then((res) => {
+      if (res === stored && event.resultingClientId) { storedPages.add(event.resultingClientId); }
+      return res;
+    });
+  }));
+}
 
 // ── Notifications ─────────────────────────────────────────────────────────────
 // The portal shows OS notifications itself (via registration.showNotification)

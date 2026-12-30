@@ -1,6 +1,6 @@
-/* PWA bootstrap — CSP-safe, no caching.
+/* PWA bootstrap — CSP-safe.
    Must be an external file: the site's CSP is `script-src 'self'` (no inline).
-   - Phase 2: registers the no-op service worker (kill switch + install criteria).
+   - Phase 2: registers the service worker (offline portal, updates, install criteria).
    - Phase 3: reveals the header "Install app" button when the browser offers it. */
 (function () {
   // ---- Phase 2: register the service worker + seamless auto-update ----

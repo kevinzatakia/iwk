@@ -15,6 +15,8 @@
   // must match GOOGLE_CLIENT_ID in the Apps Script. Empty = the button stays hidden.
   var GOOGLE_CLIENT_ID = '268493730491-0c5dtgcn815s33t9tebfppokmh423bn5.apps.googleusercontent.com';
 
+  var offline = window.PortalOffline; // js/portal-offline.js
+
   var MAX_FILE = 5 * 1024 * 1024; // 5 MB
   var EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
@@ -74,6 +76,8 @@
                                // open + a short server cache), so 12s still covers an
                                // Apps Script cold start while failing a stuck call ~2×
                                // sooner. A cache-first paint makes any retry invisible.
+  var FILE_TIMEOUT = 90000;    // getFileData carries a whole document (up to ~7 MB)
+  function timeoutFor(params) { return params.action === 'getFileData' ? FILE_TIMEOUT : JSONP_TIMEOUT; }
   var JSONP_RETRIES = 2;       // reads only (isRetryableRead); backoff 800ms → 1600ms
   var jsonpInFlight = 0;
   var jsonpQueue = [];
@@ -95,7 +99,7 @@
       var cb = 'gasjsonp_' + (++jsonpSeq) + '_' + Date.now();
       var script = document.createElement('script');
       var settled = false, called = false;
-      var timer = setTimeout(function () { finish(new Error('The request timed out. Please try again.')); }, JSONP_TIMEOUT);
+      var timer = setTimeout(function () { finish(new Error('The request timed out. Please try again.')); }, timeoutFor(params));
 
       function cleanup() {
         clearTimeout(timer);
@@ -137,7 +141,7 @@
       timer = setTimeout(function () {
         reject(new Error('The request timed out. Please try again.'));
         if (ctl) { ctl.abort(); }
-      }, JSONP_TIMEOUT);
+      }, timeoutFor(params));
     });
     var qs = Object.keys(params).map(function (k) {
       return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
@@ -220,7 +224,8 @@
     if (!getEmail() || getToken() !== token) { return; } // already handled
     var email = getEmail();
     stopNotifPolling();
-    clearSession();
+    clearSession(); // saved copies stay, but open only after this email logs in again
+    offline.closeViewer();
     document.querySelectorAll('.pmodal').forEach(function (m) { m.hidden = true; });
     $('logEmail').value = email;
     $('logPin').value = '';
@@ -311,6 +316,7 @@
       .then(function (data) {
         if (data && data.status === 'success') {
           setSession(email, first, data.token);
+          offline.wipe(email).catch(function () {});
           status('ok', 'Account created — welcome!');
           route();
         } else if (data && data.status === 'verify') {
@@ -334,6 +340,7 @@
   function finishLogin(email, data) {
     endGoogleLink();
     setSession(email, data.firstName || '', data.token);
+    offline.wipe(email).catch(function () {}); // another person's saved copies don't stay
     route();
   }
 
@@ -567,6 +574,7 @@
     if (metaBits.length) { main.appendChild(el('span', 'portal-doc-meta', metaBits.join(' · '))); }
     if (doc.linkedViaFamily) { main.appendChild(el('span', 'portal-doc-tag', 'Linked via Family Account')); }
     li.appendChild(main);
+    if (doc.fileURL) { li.appendChild(offlineBtn(doc, a)); }
 
     if (readOnly) { return li; }
     li.appendChild(docMenu(doc.fileName, function (btn) { deleteDoc(doc, btn); }));
@@ -581,10 +589,158 @@
       status('info', 'Deleting…');
       gasGet({ action: 'deleteDocument', email: getEmail(), fileURL: doc.fileURL })
         .then(function (data) {
-          if (data && data.status === 'success') { status('ok', 'Deleted.'); loadDocuments(); }
+          if (data && data.status === 'success') { status('ok', 'Deleted.'); removeSaved(doc.fileURL); loadDocuments(); }
           else { status('err', (data && data.message) || 'Could not delete.'); btn.disabled = false; }
         })
         .catch(function (e2) { status('err', e2.message || 'Could not delete.'); btn.disabled = false; });
+    });
+  }
+
+  // ============================================================
+  // OFFLINE POLICIES — copies kept on this device (js/portal-offline.js). Each
+  // document row gets a "Save offline" button; saved ones are listed at the top of
+  // the Documents tab and open without internet.
+  // ============================================================
+  var savedDocs = {};   // fileURL → details of the copy on this device
+  var savingDocs = {};  // fileURL → true while its copy is being fetched
+
+  function offlineBtn(doc, link) {
+    var b = el('button', 'portal-doc-offline');
+    b.type = 'button';
+    b._doc = doc;
+    paintOfflineBtn(b);
+    b.addEventListener('click', function () {
+      if (savedDocs[doc.fileURL]) { openSaved(doc.fileURL); } else { saveOffline(doc); }
+    });
+    // Without internet the normal link can't open, so use the saved copy.
+    link.addEventListener('click', function (e) {
+      if (!navigator.onLine && savedDocs[doc.fileURL]) { e.preventDefault(); openSaved(doc.fileURL); }
+    });
+    return b;
+  }
+  function paintOfflineBtn(b) {
+    var url = b._doc.fileURL, saved = !!savedDocs[url];
+    b.disabled = !!savingDocs[url];
+    b.textContent = savingDocs[url] ? 'Saving…' : (saved ? '✓ Saved' : 'Save offline');
+    b.classList.toggle('is-saved', saved);
+    b.setAttribute('aria-label', (saved ? 'Open saved copy of ' : 'Save offline: ') + (b._doc.fileName || 'document'));
+  }
+  function paintOffline() {
+    document.querySelectorAll('.portal-doc-offline').forEach(paintOfflineBtn);
+    var urls = Object.keys(savedDocs), ul = $('savedList');
+    urls.sort(function (a, b) { return savedDocs[b].savedAt - savedDocs[a].savedAt; });
+    $('savedFolder').hidden = !urls.length;
+    $('savedHint').hidden = !offline.needsHomeScreen();
+    ul.innerHTML = '';
+    urls.forEach(function (url) {
+      var m = savedDocs[url], li = el('li'), main = el('div', 'portal-doc-main');
+      var name = el('button', 'linkbtn portal-saved-name', m.fileName); name.type = 'button';
+      name.addEventListener('click', function () { openSaved(url); });
+      main.appendChild(name);
+      var bits = [];
+      if (m.expiryDate) { bits.push((isDocExpired(m) ? 'Expired ' : 'Expires ') + fmtDate(m.expiryDate)); }
+      bits.push(formatBytes(m.size));
+      main.appendChild(el('span', 'portal-doc-meta', bits.join(' · ')));
+      li.appendChild(main);
+      var rm = el('button', 'linkbtn portal-saved-remove', 'Remove copy'); rm.type = 'button';
+      rm.setAttribute('aria-label', 'Remove the saved copy of ' + m.fileName + ' from this device');
+      rm.addEventListener('click', function () {
+        portalConfirm('This removes the copy on this device only. The policy stays in your portal.', { title: 'Remove saved copy?' })
+          .then(function (ok) { if (ok) { removeSaved(url); } });
+      });
+      li.appendChild(rm);
+      ul.appendChild(li);
+    });
+    paintConnection();
+  }
+  function paintConnection() {
+    var off = !navigator.onLine;
+    $('offlineBar').hidden = !off;
+    if (off) {
+      $('offlineBarText').textContent = Object.keys(savedDocs).length
+        ? 'No internet right now. Your saved policies still open.'
+        : 'No internet right now. Policies you save offline will open here next time.';
+      $('offlineBarBtn').hidden = !Object.keys(savedDocs).length;
+    }
+  }
+  function loadSaved() {
+    var me = getEmail();
+    savedDocs = {};
+    return offline.list(me).catch(function () { return []; }).then(function (all) {
+      if (getEmail() !== me) { return; }
+      all.forEach(function (m) { savedDocs[m.fileURL] = m; });
+      paintOffline();
+    });
+  }
+  function openSaved(url) {
+    offline.view(getEmail(), url).catch(function (e) {
+      status('err', (e && e.message) || 'Could not open the saved copy.');
+      loadSaved();
+    });
+  }
+  function removeSaved(url) {
+    if (!savedDocs[url]) { return Promise.resolve(); }
+    return offline.remove(getEmail(), url).then(function () { delete savedDocs[url]; paintOffline(); })
+      .catch(function () { status('err', 'Could not remove the saved copy.'); });
+  }
+  function saveOffline(doc) {
+    var me = getEmail(), url = doc.fileURL;
+    if (savingDocs[url]) { return; }
+    if (!navigator.onLine) { status('err', 'You need internet to save a policy. Please try again when you are connected.'); return; }
+    savingDocs[url] = true;
+    paintOffline();
+    offline.prepareViewer()
+      .then(function () { return gasGet({ action: 'getFileData', email: me, fileURL: url }); })
+      .then(function (r) {
+        if (!r || r.status !== 'success' || !r.data) { throw new Error((r && r.message) || 'Could not save this policy.'); }
+        if (getEmail() !== me) { return; } // logged out meanwhile: keep nothing
+        var own = clientDocsCache.some(function (d) { return d.fileURL === url; });
+        return offline.save(me, { fileURL: url, fileName: doc.fileName || r.fileName, expiryDate: doc.expiryDate, own: own },
+          r.mimeType, b64Bytes(r.data)).then(function (m) {
+          if (getEmail() !== me) { return offline.remove(me, url); }
+          savedDocs[url] = m;
+          if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); }
+          status('ok', 'Saved. You can open it without internet.');
+        });
+      })
+      .catch(function (e) {
+        if (!getEmail()) { return; }
+        var full = e && e.name === 'QuotaExceededError';
+        status('err', full ? 'This device is out of space. Free some space and try again.' : (e && e.message) || 'Could not save this policy.');
+      })
+      .then(function () { delete savingDocs[url]; paintOffline(); });
+  }
+  function b64Bytes(b64) {
+    var bin = atob(b64), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out.buffer;
+  }
+  // A document taken off this account (deleted, or shared by mistake) loses its saved
+  // copy too. Only for the account's own list: family documents aren't in it.
+  function pruneSaved(documents) {
+    if (!documents || documents.status !== 'success') { return; }
+    Object.keys(savedDocs).forEach(function (url) {
+      if (savedDocs[url].own && !documents.documents.some(function (d) { return d.fileURL === url; })) { removeSaved(url); }
+    });
+  }
+  window.addEventListener('online', paintConnection);
+  window.addEventListener('offline', paintConnection);
+  $('offlineBarBtn').addEventListener('click', function () { switchTab('tab-documents'); });
+
+  // Logging out also removes the saved copies and the remembered portal data.
+  function logout() {
+    var n = Object.keys(savedDocs).length;
+    var ask = n ? portalConfirm('Your ' + (n === 1 ? 'saved policy' : n + ' saved policies') + ' will be removed from this device. You can save again after logging in.',
+      { title: 'Log out?', yes: 'Log out' }) : Promise.resolve(true);
+    ask.then(function (ok) {
+      if (!ok) { return; }
+      stopNotifPolling();
+      try { localStorage.removeItem(bootCacheKey()); } catch (e) {}
+      clearSession();
+      savedDocs = {};
+      paintOffline();
+      showView('home-view');
+      offline.wipe().catch(function () { status('err', 'Could not remove the saved policies from this device.'); });
     });
   }
 
@@ -615,7 +771,8 @@
     switchTab('tab-home');
     closeAllPanels();
     setDocsLoading();
-    loadBootstrap();
+    var saved = loadSaved();
+    loadBootstrap(saved);
     startNotifPolling();
     maybeShowPushOptin();
   }
@@ -650,7 +807,7 @@
   // ONE cold-load round-trip replacing the old 5–6 separate JSONP reads (the dominant
   // load latency), now with stale-while-revalidate: paint from the local cache first
   // (no blank screen / timeout on a normal open), then refresh in the background.
-  function loadBootstrap() {
+  function loadBootstrap(saved) {
     var cached = readBootCache();
     var shownCache = false;
     if (cached && cached.status === 'success') {
@@ -663,6 +820,7 @@
         if (b && b.status === 'success') {
           applyBootstrap(b);
           writeBootCache(b);
+          saved.then(function () { pruneSaved(b.documents); });
           clearStatus();
           return;
         }
@@ -2252,9 +2410,9 @@
   $('menuClose').addEventListener('click', closeDrawer);
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeDrawer(); closeNotifCenter(); closeDocMenu(); } });
 
-  $('navLogout').addEventListener('click', function () { closeDrawer(); stopNotifPolling(); clearSession(); showView('home-view'); });
+  $('navLogout').addEventListener('click', function () { closeDrawer(); logout(); });
   // Client logout now lives on the Profile tab (below "Edit details").
-  $('profileLogoutBtn').addEventListener('click', function () { stopNotifPolling(); clearSession(); showView('home-view'); });
+  $('profileLogoutBtn').addEventListener('click', logout);
   $('navAbout').addEventListener('click', function () { $('modalAbout').hidden = false; });
   document.querySelectorAll('[data-close-modal]').forEach(function (b) {
     b.addEventListener('click', function () { b.closest('.pmodal').hidden = true; });
