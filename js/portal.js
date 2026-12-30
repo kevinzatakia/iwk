@@ -521,6 +521,37 @@
   // ============================================================
   // CLIENT DASHBOARD
   // ============================================================
+  // Three-dot menu at the end of a document row. Delete sits inside it, away from
+  // the document link, so it can't be tapped by mistake. onDelete receives the
+  // three-dot button, which callers disable while the request is running.
+  var openDocMenu = null; // { wrap, close } of the one open menu
+  function closeDocMenu() { if (openDocMenu) { openDocMenu.close(); } }
+  function docMenu(fileName, onDelete) {
+    var wrap = el('div', 'portal-doc-menu');
+    var btn = el('button', 'portal-doc-menubtn', '⋮'); btn.type = 'button';
+    btn.setAttribute('aria-label', 'More options for ' + (fileName || 'document'));
+    btn.setAttribute('aria-expanded', 'false');
+    var pop = el('div', 'portal-doc-menupop'); pop.hidden = true;
+    var del = el('button', 'portal-doc-del', 'Delete'); del.type = 'button';
+    del.setAttribute('aria-label', 'Delete ' + (fileName || 'document'));
+    pop.appendChild(del);
+    wrap.appendChild(btn); wrap.appendChild(pop);
+
+    function close() { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); openDocMenu = null; }
+    btn.addEventListener('click', function () {
+      var wasOpen = !pop.hidden;
+      closeDocMenu();
+      if (wasOpen) { return; }
+      pop.hidden = false; btn.setAttribute('aria-expanded', 'true');
+      openDocMenu = { wrap: wrap, close: close };
+    });
+    del.addEventListener('click', function () { close(); onDelete(btn); });
+    return wrap;
+  }
+  document.addEventListener('click', function (e) {
+    if (openDocMenu && !openDocMenu.wrap.contains(e.target)) { closeDocMenu(); }
+  });
+
   // readOnly hides the Delete control — used when a member views another family
   // member's or the POC's documents (they may view, not delete).
   function docRow(doc, readOnly) {
@@ -538,24 +569,23 @@
     li.appendChild(main);
 
     if (readOnly) { return li; }
-    var del = el('button', 'portal-doc-del', 'Delete');
-    del.type = 'button';
-    del.setAttribute('aria-label', 'Delete ' + (doc.fileName || 'document'));
-    del.addEventListener('click', function () { deleteDoc(doc, del); });
-    li.appendChild(del);
+    li.appendChild(docMenu(doc.fileName, function (btn) { deleteDoc(doc, btn); }));
     return li;
   }
 
   function deleteDoc(doc, btn) {
     if (!doc || !doc.fileURL) { return; }
-    if (!window.confirm('Delete "' + (doc.fileName || 'this document') + '"? It will be removed from your portal.')) { return; }
-    btn.disabled = true; btn.textContent = 'Deleting…';
-    gasGet({ action: 'deleteDocument', email: getEmail(), fileURL: doc.fileURL })
-      .then(function (data) {
-        if (data && data.status === 'success') { status('ok', 'Deleted.'); loadDocuments(); }
-        else { status('err', (data && data.message) || 'Could not delete.'); btn.disabled = false; btn.textContent = 'Delete'; }
-      })
-      .catch(function (e2) { status('err', e2.message || 'Could not delete.'); btn.disabled = false; btn.textContent = 'Delete'; });
+    portalConfirm('Delete "' + (doc.fileName || 'this document') + '"? It will be removed from your portal.', { yes: 'Delete' }).then(function (ok) {
+      if (!ok) { return; }
+      btn.disabled = true;
+      status('info', 'Deleting…');
+      gasGet({ action: 'deleteDocument', email: getEmail(), fileURL: doc.fileURL })
+        .then(function (data) {
+          if (data && data.status === 'success') { status('ok', 'Deleted.'); loadDocuments(); }
+          else { status('err', (data && data.message) || 'Could not delete.'); btn.disabled = false; }
+        })
+        .catch(function (e2) { status('err', e2.message || 'Could not delete.'); btn.disabled = false; });
+    });
   }
 
   // "Your Policies" (admin-sent documents) split into Active / Expired by each
@@ -2019,6 +2049,7 @@
     $('confirmTitle').textContent = opts.title || 'Are you sure?';
     $('confirmYes').textContent = opts.yes || 'Remove';
     $('modalConfirm').hidden = false;
+    $('confirmNo').focus(); // a stray Enter cancels rather than confirms
     return new Promise(function (resolve) { confirmResolver = resolve; });
   }
   function closeConfirm(val) {
@@ -2051,23 +2082,20 @@
       if (bits.length) { main.appendChild(el('span', 'portal-doc-meta', bits.join(' · '))); }
       li.appendChild(main);
       // Soft delete (admin). Small payload → JSONP GET returns a readable status.
-      var del = el('button', 'portal-doc-del', '🗑'); del.type = 'button';
-      del.setAttribute('aria-label', 'Remove ' + (d.fileName || 'document'));
-      del.addEventListener('click', function () {
-        portalConfirm('Are you sure you want to remove this policy document from the user’s view?').then(function (ok) {
+      li.appendChild(docMenu(d.fileName, function (btn) {
+        portalConfirm('Remove "' + (d.fileName || 'this document') + '" from the client’s portal?').then(function (ok) {
           if (!ok) { return; }
-          del.disabled = true;
+          btn.disabled = true;
           gasGet({ action: 'deleteDocument', email: getEmail(), fileURL: d.fileURL })
             .then(function (r) {
               if (r && r.status === 'success') {
                 li.remove();
                 if (!ul.children.length) { ul.appendChild(el('li', 'portal-empty', emptyMsg)); }
-              } else { del.disabled = false; status('err', (r && r.message) || 'Could not remove.'); }
+              } else { btn.disabled = false; status('err', (r && r.message) || 'Could not remove.'); }
             })
-            .catch(function () { del.disabled = false; status('err', 'Could not remove the document.'); });
+            .catch(function () { btn.disabled = false; status('err', 'Could not remove the document.'); });
         });
-      });
-      li.appendChild(del);
+      }));
       ul.appendChild(li);
     });
   }
@@ -2222,7 +2250,7 @@
   menuToggle.addEventListener('click', openDrawer);
   overlay.addEventListener('click', closeDrawer);
   $('menuClose').addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeDrawer(); closeNotifCenter(); } });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeDrawer(); closeNotifCenter(); closeDocMenu(); } });
 
   $('navLogout').addEventListener('click', function () { closeDrawer(); stopNotifPolling(); clearSession(); showView('home-view'); });
   // Client logout now lives on the Profile tab (below "Edit details").
