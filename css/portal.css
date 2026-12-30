@@ -111,6 +111,10 @@ body.portal { min-height: 100vh; }
 .portal-err { margin-top: 12px; font-size: 13px; font-weight: 600; color: #b42318; }
 .portal-err[hidden] { display: none; }
 .portal-switch { margin-top: 16px; text-align: center; font-size: 13.5px; color: var(--ink-soft); }
+.portal-google-btn { min-height: 44px; display: flex; justify-content: center; }
+.portal-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 13px; color: var(--ink-soft); }
+.portal-or::before, .portal-or::after { content: ""; flex: 1; height: 1px; background: currentColor; opacity: .25; }
+.portal-google-note { margin-bottom: 14px; font-size: 14px; font-weight: 600; color: var(--green); }
 .linkbtn { background: none; border: none; padding: 0; cursor: pointer; color: var(--green); font-weight: 700; font-family: var(--sans); font-size: inherit; }
 .linkbtn:hover { text-decoration: underline; }
 
