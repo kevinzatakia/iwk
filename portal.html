@@ -140,8 +140,46 @@
           <div class="portal-err" id="loginErr" hidden></div>
           <button type="submit" class="btn btn-primary portal-block" id="loginBtn">Log in</button>
         </form>
+        <div><p class="portal-switch"><button type="button" class="linkbtn" id="forgotOpen">Forgot PIN?</button></p></div>
         <p class="portal-switch">New here? <button type="button" class="linkbtn" data-go="register-view">Create an
             account</button></p>
+      </div>
+    </section>
+
+    <!-- ============ VIEW 3b: FORGOT PIN ============ -->
+    <section id="forgot-view" class="pv" hidden>
+      <div class="portal-card portal-auth">
+        <h2 class="section-title">Reset your PIN</h2>
+        <form id="forgotForm" novalidate>
+          <p class="section-sub">Enter the email you registered with. We'll send you a 6-digit code.</p>
+          <label class="f-label" for="fgEmail">Email address</label>
+          <input class="f" id="fgEmail" name="email" type="email" autocomplete="email" placeholder="you@example.com">
+          <div class="portal-err" id="forgotErr" role="alert" hidden></div>
+          <button type="submit" class="btn btn-primary portal-block" id="forgotBtn">Send code</button>
+        </form>
+        <form id="resetForm" novalidate hidden>
+          <p class="section-sub" id="resetSent"></p>
+          <label class="f-label" for="fgCode">6-digit code</label>
+          <input class="f" id="fgCode" name="code" type="text" inputmode="numeric" maxlength="6"
+            autocomplete="one-time-code" placeholder="123456">
+          <div class="portal-grid">
+            <div>
+              <label class="f-label" for="fgPin">New 4-digit PIN</label>
+              <input class="f" id="fgPin" name="pin" type="password" inputmode="numeric" maxlength="4"
+                autocomplete="new-password" placeholder="••••">
+            </div>
+            <div>
+              <label class="f-label" for="fgPin2">Confirm new PIN</label>
+              <input class="f" id="fgPin2" name="pin2" type="password" inputmode="numeric" maxlength="4"
+                autocomplete="new-password" placeholder="••••">
+            </div>
+          </div>
+          <div class="portal-err" id="resetErr" role="alert" hidden></div>
+          <button type="submit" class="btn btn-primary portal-block" id="resetBtn">Save new PIN</button>
+          <p class="portal-switch">No code? <button type="button" class="linkbtn" id="forgotAgain">Send a new
+              one</button></p>
+        </form>
+        <p class="portal-switch"><button type="button" class="linkbtn" data-go="login-view">Back to log in</button></p>
       </div>
     </section>
 
