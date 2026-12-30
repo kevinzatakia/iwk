@@ -1,0 +1,10 @@
+.privacy { max-width: 760px; }
+.privacy h1 { font-family: var(--serif); font-size: clamp(30px, 5vw, 42px); line-height: 1.15; }
+.privacy h2 { margin: 34px 0 8px; font-family: var(--serif); font-size: 22px; }
+.privacy p, .privacy li { font-size: 16px; line-height: 1.65; color: var(--ink-soft); }
+.privacy p { margin-top: 12px; }
+.privacy ul { margin: 12px 0 0; padding-left: 22px; }
+.privacy li { margin-top: 8px; }
+.privacy strong { color: var(--ink); }
+.privacy a { color: var(--green); overflow-wrap: anywhere; }
+.privacy .privacy-date { font-size: 14px; }
