@@ -11,6 +11,9 @@
   var PORTAL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbzmtXzedSrhzr5Jq7rFTzdNFuzFl593oWpDVrnTcLWmDjoZgEcFzW1lHOWlStufYgUs/exec';
   // The one email address that unlocks the admin dashboard:
   var ADMIN_EMAIL = 'admin@insureitwithkevin.in';
+  // "Sign in with Google" client ID (…apps.googleusercontent.com). Not a secret, and
+  // must match GOOGLE_CLIENT_ID in the Apps Script. Empty = the button stays hidden.
+  var GOOGLE_CLIENT_ID = '268493730491-0c5dtgcn815s33t9tebfppokmh423bn5.apps.googleusercontent.com';
 
   var MAX_FILE = 5 * 1024 * 1024; // 5 MB
   var EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
@@ -160,7 +163,7 @@
   function requestOnce(params) {
     if (preferJsonp) { return jsonpOnce(params); }
     return fetchOnce(params).catch(function (e) {
-      if (!e.unreachable || !(isRetryableRead(params) || params.action === 'login')) { throw e; }
+      if (!e.unreachable || !(isRetryableRead(params) || params.action === 'login' || params.action === 'googleLogin')) { throw e; }
       return jsonpOnce(params).then(function (d) { preferJsonp = true; return d; });
     });
   }
@@ -222,7 +225,7 @@
     $('logEmail').value = email;
     $('logPin').value = '';
     showView('login-view');
-    status('err', 'For your security, please log in again with your PIN.');
+    status('err', 'For your security, please log in again.');
   }
 
   // no-cors POST for uploads. Resolves once Apps Script has processed the request;
@@ -270,6 +273,8 @@
     clearStatus();
     VIEWS.forEach(function (v) { var n = $(v); if (n) { n.hidden = (v !== id); } });
     setNav(id);
+    if (id !== 'login-view') { endGoogleLink(); }
+    if (id === 'login-view' || id === 'register-view') { loadGoogle(); drawGoogle(); }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -326,6 +331,12 @@
   // ============================================================
   // LOGIN
   // ============================================================
+  function finishLogin(email, data) {
+    endGoogleLink();
+    setSession(email, data.firstName || '', data.token);
+    route();
+  }
+
   $('loginForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var err = $('loginErr'); err.hidden = true;
@@ -335,11 +346,13 @@
     if (!/^[0-9]{4}$/.test(pin)) { return fieldErr(err, 'Your PIN must be exactly 4 digits.'); }
 
     var btn = $('loginBtn'); btn.disabled = true; btn.textContent = 'Logging in…';
-    gasGet({ action: 'login', email: email, pin: pin })
+    var ask = googleCredential
+      ? { action: 'googleLogin', credential: googleCredential, pin: pin }
+      : { action: 'login', email: email, pin: pin };
+    gasGet(ask)
       .then(function (data) {
         if (data && data.status === 'success') {
-          setSession(email, data.firstName || '', data.token);
-          route();
+          finishLogin(email, data);
         } else {
           fieldErr(err, (data && data.message) || 'Incorrect email or PIN.');
         }
@@ -347,6 +360,90 @@
       .catch(function (e2) { fieldErr(err, e2.message || 'Network error. Please try again.'); })
       .then(function () { btn.disabled = false; btn.textContent = 'Log in'; });
   });
+
+  // ============================================================
+  // SIGN IN WITH GOOGLE — Google's script draws the button and hands us an ID token;
+  // the Apps Script checks it and logs in the account with that email.
+  // ============================================================
+  var googleState = 'off'; // off | loading | ready
+  var googleBusy = false;
+  var googleCredential = ''; // held only while we ask for the PIN of a first-time link
+
+  function loadGoogle() {
+    if (!GOOGLE_CLIENT_ID || googleState !== 'off') { return; }
+    googleState = 'loading';
+    var s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = function () {
+      if (!(window.google && google.accounts && google.accounts.id)) { googleState = 'off'; return; }
+      google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: onGoogle, ux_mode: 'popup' });
+      googleState = 'ready';
+      drawGoogle();
+    };
+    // Blocked or offline: the button just never appears; PIN login is unaffected.
+    s.onerror = function () { googleState = 'off'; s.remove(); };
+    document.head.appendChild(s);
+  }
+
+  // The button needs a real width, so it is drawn once its view is visible.
+  function drawGoogle() {
+    if (googleState !== 'ready') { return; }
+    [['login-view', 'googleLogin', 'signin_with'], ['register-view', 'googleRegister', 'signup_with']].forEach(function (g) {
+      var box = $(g[1]), slot = box.querySelector('.portal-google-btn');
+      if ($(g[0]).hidden || slot.childElementCount) { return; }
+      box.hidden = false;
+      google.accounts.id.renderButton(slot, {
+        type: 'standard', theme: 'outline', size: 'large', text: g[2], logo_alignment: 'center',
+        width: Math.max(200, Math.min(400, Math.floor(slot.clientWidth)))
+      });
+    });
+  }
+
+  function endGoogleLink() {
+    googleCredential = '';
+    $('googleLinkNote').hidden = true;
+    $('logEmail').readOnly = false;
+  }
+
+  function onGoogle(resp) {
+    if (googleBusy || !resp || !resp.credential) { return; }
+    googleBusy = true;
+    var onRegister = !$('register-view').hidden;
+    var err = $(onRegister ? 'registerErr' : 'loginErr'); err.hidden = true;
+    endGoogleLink();
+    status('info', 'Signing you in with Google…');
+    gasGet({ action: 'googleLogin', credential: resp.credential })
+      .then(function (data) {
+        clearStatus();
+        if (data && data.status === 'success') { finishLogin(data.email, data); return; }
+        if (data && data.code === 'no_account') {
+          // Carry over what Google told us; phone, date of birth and PIN are still theirs to fill.
+          $('regEmail').value = data.email || '';
+          $('regFirst').value = data.firstName || '';
+          $('regLast').value = data.lastName || '';
+          showView('register-view');
+          $('registerErr').hidden = true;
+          status('ok', 'No account yet for ' + data.email + '. Add your phone number and choose a PIN to create one.');
+          return;
+        }
+        if (data && data.code === 'pin_needed') {
+          showView('login-view');
+          googleCredential = resp.credential;
+          $('logEmail').value = data.email;
+          $('logEmail').readOnly = true;
+          $('logPin').value = '';
+          $('loginErr').hidden = true;
+          $('googleLinkNote').textContent = data.message;
+          $('googleLinkNote').hidden = false;
+          $('logPin').focus();
+          return;
+        }
+        fieldErr(err, (data && data.message) || 'Google sign-in did not work. Please log in with your PIN.');
+      })
+      .catch(function (e2) { clearStatus(); fieldErr(err, e2.message || 'Network error. Please try again.'); })
+      .then(function () { googleBusy = false; });
+  }
 
   // ============================================================
   // FORGOT PIN — step 1 emails a 6-digit code, step 2 swaps it for a new PIN.

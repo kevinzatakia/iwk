@@ -88,6 +88,10 @@
       <div class="portal-card portal-auth">
         <h2 class="section-title">Create your account</h2>
         <p class="section-sub">It only takes a minute. You'll set a 4-digit PIN to log in with.</p>
+        <div class="portal-google" id="googleRegister" hidden>
+          <div class="portal-google-btn"></div>
+          <div class="portal-or"><span>or</span></div>
+        </div>
         <form id="registerForm" novalidate>
           <div class="portal-grid">
             <div>
@@ -131,6 +135,11 @@
       <div class="portal-card portal-auth">
         <h2 class="section-title">Log in</h2>
         <p class="section-sub">Enter the email and 4-digit PIN you registered with.</p>
+        <div class="portal-google" id="googleLogin" hidden>
+          <div class="portal-google-btn"></div>
+          <div class="portal-or"><span>or</span></div>
+        </div>
+        <p class="portal-google-note" id="googleLinkNote" role="status" hidden></p>
         <form id="loginForm" novalidate>
           <label class="f-label" for="logEmail">Email address</label>
           <input class="f" id="logEmail" name="email" type="email" autocomplete="email" placeholder="you@example.com">
