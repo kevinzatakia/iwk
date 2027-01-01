@@ -111,6 +111,10 @@ body.portal { min-height: 100vh; }
 .portal-err { margin-top: 12px; font-size: 13px; font-weight: 600; color: #b42318; }
 .portal-err[hidden] { display: none; }
 .portal-switch { margin-top: 16px; text-align: center; font-size: 13.5px; color: var(--ink-soft); }
+.portal-google-btn { min-height: 44px; display: flex; justify-content: center; }
+.portal-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 13px; color: var(--ink-soft); }
+.portal-or::before, .portal-or::after { content: ""; flex: 1; height: 1px; background: currentColor; opacity: .25; }
+.portal-google-note { margin-bottom: 14px; font-size: 14px; font-weight: 600; color: var(--green); }
 .linkbtn { background: none; border: none; padding: 0; cursor: pointer; color: var(--green); font-weight: 700; font-family: var(--sans); font-size: inherit; }
 .linkbtn:hover { text-decoration: underline; }
 
@@ -141,13 +145,24 @@ body.portal { min-height: 100vh; }
 .portal-doclist a { color: var(--green-deep); font-weight: 700; text-decoration: none; word-break: break-word; }
 .portal-doclist a:hover { text-decoration: underline; }
 .portal-doc-meta { font-size: 11.5px; color: var(--ink-mute); }
-.portal-doc-del {
-  flex: none; font-family: var(--sans); font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
-  color: #b42318; background: #fbe9e7; border: 1px solid #f5c6bf; border-radius: 9px; padding: 6px 11px;
-  transition: background .15s;
+/* Three-dot menu on a document row; Delete lives inside it. */
+.portal-doc-menu { position: relative; flex: none; }
+.portal-doc-menubtn {
+  width: 44px; height: 44px; margin: -6px -8px -6px 0; display: grid; place-items: center; cursor: pointer;
+  font-size: 22px; font-weight: 700; line-height: 1; color: var(--ink-soft); background: none; border: 0; border-radius: 10px;
 }
-.portal-doc-del:hover { background: #f6d2cc; }
-.portal-doc-del:disabled { opacity: .55; cursor: default; }
+.portal-doc-menubtn:hover, .portal-doc-menubtn[aria-expanded="true"] { background: var(--line); }
+.portal-doc-menubtn:disabled { opacity: .4; cursor: default; }
+.portal-doc-menupop {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 20; min-width: 150px; padding: 6px;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+}
+.portal-doc-menupop[hidden] { display: none; }
+.portal-doc-del {
+  display: block; width: 100%; min-height: 44px; padding: 10px 12px; text-align: left; cursor: pointer;
+  font-family: var(--sans); font-size: 14px; font-weight: 700; color: #b42318; background: none; border: 0; border-radius: 8px;
+}
+.portal-doc-del:hover { background: #fbe9e7; }
 .portal-empty { color: var(--ink-mute); font-style: italic; justify-content: center !important; }
 .portal-user-name { font-weight: 700; color: var(--ink); }
 .portal-user-email { font-size: 12.5px; color: var(--ink-mute); }
@@ -207,6 +222,29 @@ body.portal { min-height: 100vh; }
 .pmodal-box a { color: var(--green); font-weight: 700; }
 .pmodal-close { position: absolute; top: 12px; right: 14px; background: none; border: none; font-size: 26px; line-height: 1; cursor: pointer; color: var(--ink-mute); }
 .pmodal-close:hover { color: var(--ink); }
+
+/* "Add to iPhone" steps: small drawings of the iPhone buttons to tap */
+.ios-steps { margin: 0; padding-left: 22px; }
+.ios-steps li { margin-top: 16px; padding-left: 4px; }
+.ios-steps li::marker { font-weight: 700; color: var(--green); }
+.ios-pic { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px; border-radius: 14px; background: #f2f2f7; color: #1c1c1e; font-size: 14px; }
+.ios-pic svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ios-url { flex: 1; min-width: 0; padding: 8px 12px; border-radius: 999px; background: #fff; color: #6c6c70; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ios-dots, .ios-share { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%; background: #fff; }
+.ios-dots { font-size: 11px; }
+.ios-or { font-size: 12px; color: #6c6c70; }
+.ios-row { display: flex; align-items: center; gap: 10px; flex: 1; padding: 10px 12px; border-radius: 10px; background: #fff; }
+.ios-switch { position: relative; margin-left: auto; width: 40px; height: 24px; border-radius: 999px; background: #34c759; }
+.ios-switch::after { content: ""; position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; }
+.ios-add { flex: none; padding: 9px 14px; border-radius: 999px; background: #007aff; color: #fff; font-weight: 700; }
+.ios-tap { box-shadow: 0 0 0 2.5px var(--green); }
+.ios-pic-icon { flex-direction: column; gap: 4px; font-size: 12px; }
+.ios-pic-icon img { width: 52px; height: 52px; border-radius: 12px; }
+.ios-safari-first { padding: 14px; border-radius: 14px; background: #fff7e6; border: 1px solid #f2d79b; }
+.ios-safari-first .btn { margin-top: 10px; }
+.ios-safari-first .ios-copied { margin-top: 8px; }
+.ios-copied:empty { display: none; }
+@media (max-width: 400px) { .portal-navlinks { gap: 4px; } .portal-install { padding: 7px 10px; font-size: 12px; } }
 
 /* ================================================================
    Family Organizer (POC mode) — opt-in banner, toggle, and the hub.
@@ -811,3 +849,37 @@ button.portal-life-polno:hover { background: var(--green-tint); }
 /* Danger zone (admin: delete an account) */
 .portal-danger-zone { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
 .portal-danger-zone .btn-danger { margin-top: 0; }
+
+/* ---------- offline policies ---------- */
+.portal-doc-offline {
+  flex: none; font-family: var(--sans); font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  color: var(--green-deep); background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 6px 11px;
+}
+.portal-doc-offline:hover, .portal-doc-offline.is-saved { background: var(--green-tint); }
+.portal-doc-offline:disabled { opacity: .6; cursor: default; }
+.portal-saved-name { text-align: left; color: var(--green-deep); word-break: break-word; }
+.portal-saved-remove { flex: none; font-size: 12.5px; color: var(--ink-mute); }
+#savedFolder { margin-bottom: 18px; }
+.portal-offlinebar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  max-width: 900px; margin: 0 auto 18px; padding: 12px 16px; border-radius: 12px; font-size: 14px;
+  background: var(--green-tint); border: 1px solid rgba(23, 105, 74, .22); color: var(--green-deep);
+}
+.portal-folder-sub[hidden], .portal-offlinebar[hidden], .portal-offline-viewer[hidden], .portal-offline-pass[hidden] { display: none; }
+.portal-offline-viewer { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; background: #e9ece9; }
+.portal-offline-head {
+  display: flex; align-items: center; gap: 10px; background: #fff; border-bottom: 1px solid var(--line);
+  padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+}
+.portal-offline-title { flex: 1; min-width: 0; font-weight: 700; font-size: 14px; color: var(--green-deep); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.portal-offline-head .btn { flex: none; padding: 8px 14px; font-size: 13px; }
+.portal-offline-close { flex: none; width: 40px; height: 40px; background: none; border: none; font-size: 28px; line-height: 1; cursor: pointer; color: var(--ink-soft); }
+.portal-offline-scroll { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 14px; }
+.portal-offline-note { text-align: center; margin: 24px auto; font-size: 14.5px; color: var(--ink-soft); }
+.portal-offline-pass { max-width: 320px; margin: 0 auto; }
+.portal-offline-pages { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.portal-offline-page { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .15); }
+.portal-offline-page canvas, .portal-offline-pages img { display: block; width: 100%; height: auto; }
+
+.portal-privacy { margin: 28px 0 0; text-align: center; font-size: 13px; }
+.portal-privacy a { color: var(--ink-soft); }

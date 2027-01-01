@@ -1,7 +1,8 @@
-/* PWA bootstrap — CSP-safe, no caching.
+/* PWA bootstrap — CSP-safe.
    Must be an external file: the site's CSP is `script-src 'self'` (no inline).
-   - Phase 2: registers the no-op service worker (kill switch + install criteria).
-   - Phase 3: reveals the header "Install app" button when the browser offers it. */
+   - Phase 2: registers the service worker (offline portal, updates, install criteria).
+   - Phase 3: reveals the header "Install app" button when the browser offers it.
+   - iPhone: Apple offers no install prompt, so the portal shows the steps instead. */
 (function () {
   // ---- Phase 2: register the service worker + seamless auto-update ----
   if ('serviceWorker' in navigator) {
@@ -60,4 +61,27 @@
     if (installAppBtn) { installAppBtn.hidden = true; }
     deferredPrompt = null;
   });
+
+  // ---- iPhone: "Add to iPhone" button with the manual steps (portal only) ----
+  var iphoneAddBtn = document.getElementById('iphoneAddBtn');
+  var ua = navigator.userAgent;
+  // navigator.standalone is true when opened from the home screen icon.
+  if (iphoneAddBtn && /iPhone|iPod/.test(ua) && !navigator.standalone) {
+    // Other browsers, and pages opened inside apps such as Instagram, put these
+    // buttons elsewhere or leave them out: send those people to Safari first.
+    var inSafari = /Version\/[\d.]+.*Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|OPT\/|GSA\/|DuckDuckGo|Brave|YaBrowser|Instagram|FBAN|FBAV/.test(ua);
+    document.getElementById('iphoneNotSafari').hidden = inSafari;
+    iphoneAddBtn.hidden = false;
+    iphoneAddBtn.addEventListener('click', function () {
+      document.getElementById('modalIphoneAdd').hidden = false;
+    });
+    document.getElementById('iphoneCopyLink').addEventListener('click', function () {
+      var link = window.location.origin + '/portal', said = document.getElementById('iphoneCopied');
+      function failed() { said.textContent = 'Type this in Safari: ' + link.replace('https://', ''); }
+      if (!navigator.clipboard) { failed(); return; }
+      navigator.clipboard.writeText(link).then(function () {
+        said.textContent = 'Copied. Now open Safari and paste it.';
+      }, failed);
+    });
+  }
 })();

@@ -11,6 +11,11 @@
   var PORTAL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbzmtXzedSrhzr5Jq7rFTzdNFuzFl593oWpDVrnTcLWmDjoZgEcFzW1lHOWlStufYgUs/exec';
   // The one email address that unlocks the admin dashboard:
   var ADMIN_EMAIL = 'admin@insureitwithkevin.in';
+  // "Sign in with Google" client ID (…apps.googleusercontent.com). Not a secret, and
+  // must match GOOGLE_CLIENT_ID in the Apps Script. Empty = the button stays hidden.
+  var GOOGLE_CLIENT_ID = '268493730491-0c5dtgcn815s33t9tebfppokmh423bn5.apps.googleusercontent.com';
+
+  var offline = window.PortalOffline; // js/portal-offline.js
 
   var MAX_FILE = 5 * 1024 * 1024; // 5 MB
   var EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
@@ -33,17 +38,21 @@
   // ---- session ----
   function getEmail() { return localStorage.getItem('portalEmail'); }
   function getName() { return localStorage.getItem('portalName') || 'there'; }
-  function setSession(email, name) {
+  // Proof of login from the backend, sent with every request (see gasGet/gasUpload).
+  function getToken() { return localStorage.getItem('portalToken') || ''; }
+  function setSession(email, name, token) {
     localStorage.setItem('portalEmail', email);
+    if (token) { localStorage.setItem('portalToken', token); } else { localStorage.removeItem('portalToken'); }
     if (name) { localStorage.setItem('portalName', name); }
   }
-  function clearSession() { localStorage.removeItem('portalEmail'); localStorage.removeItem('portalName'); }
+  function clearSession() { localStorage.removeItem('portalEmail'); localStorage.removeItem('portalName'); localStorage.removeItem('portalToken'); }
 
   // ---- GAS requests ----
   // Apps Script Web Apps send NO CORS header and 302-redirect every request, so a
   // browser fetch() can't read the reply ("Failed to fetch"). We work around that
   // two ways:
-  //   • reads  → JSONP: load the endpoint as a <script> that calls us back. Script
+  //   • reads  → fetch without cookies (see fetchOnce), with JSONP as the fallback.
+  //     JSONP: load the endpoint as a <script> that calls us back. Script
   //     tags aren't subject to CORS, so we actually get the JSON. (Requires the
   //     Apps Script domains in the page's script-src CSP.)
   //   • writes → no-cors POST: uploads carry a big base64 body that won't fit in a
@@ -67,6 +76,8 @@
                                // open + a short server cache), so 12s still covers an
                                // Apps Script cold start while failing a stuck call ~2×
                                // sooner. A cache-first paint makes any retry invisible.
+  var FILE_TIMEOUT = 90000;    // getFileData carries a whole document (up to ~7 MB)
+  function timeoutFor(params) { return params.action === 'getFileData' ? FILE_TIMEOUT : JSONP_TIMEOUT; }
   var JSONP_RETRIES = 2;       // reads only (isRetryableRead); backoff 800ms → 1600ms
   var jsonpInFlight = 0;
   var jsonpQueue = [];
@@ -88,7 +99,7 @@
       var cb = 'gasjsonp_' + (++jsonpSeq) + '_' + Date.now();
       var script = document.createElement('script');
       var settled = false, called = false;
-      var timer = setTimeout(function () { finish(new Error('The request timed out. Please try again.')); }, JSONP_TIMEOUT);
+      var timer = setTimeout(function () { finish(new Error('The request timed out. Please try again.')); }, timeoutFor(params));
 
       function cleanup() {
         clearTimeout(timer);
@@ -118,9 +129,52 @@
     });
   }
 
+  // A single attempt over fetch(), sent WITHOUT Google sign-in cookies.
+  // JSONP <script> tags send those cookies, and when a browser is signed in to
+  // several Google accounts, Google redirects the call to /macros/u/N/… and answers
+  // "not found" ("Could not reach the server"). Signed-out calls don't hit that, and
+  // for them Apps Script does allow the page to read the reply.
+  function fetchOnce(params) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var timer;
+    var timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        reject(new Error('The request timed out. Please try again.'));
+        if (ctl) { ctl.abort(); }
+      }, timeoutFor(params));
+    });
+    var qs = Object.keys(params).map(function (k) {
+      return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+    }).join('&');
+    var call = fetch(PORTAL_ENDPOINT + '?' + qs, { credentials: 'omit', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { return r.text(); }, function () {
+        var e = new Error('Could not reach the server. Please try again.');
+        e.unreachable = true;
+        throw e;
+      })
+      .then(function (t) {
+        try { return JSON.parse(t); } catch (_) { throw new Error('The server is busy. Please try again.'); }
+      });
+    return Promise.race([call, timeout]).then(
+      function (d) { clearTimeout(timer); return d; },
+      function (e) { clearTimeout(timer); throw e; });
+  }
+
+  // fetch first; if it can't connect at all, fall back to JSONP. Only for calls that
+  // are safe to send twice (reads and login). Once JSONP has proved to be the one that
+  // works in this browser, every later call uses it.
+  var preferJsonp = !window.fetch;
+  function requestOnce(params) {
+    if (preferJsonp) { return jsonpOnce(params); }
+    return fetchOnce(params).catch(function (e) {
+      if (!e.unreachable || !(isRetryableRead(params) || params.action === 'login' || params.action === 'googleLogin')) { throw e; }
+      return jsonpOnce(params).then(function (d) { preferJsonp = true; return d; });
+    });
+  }
+
   // One attempt + up to `triesLeft` backoff retries, reusing the same slot.
   function jsonpWithRetry(params, triesLeft, delay) {
-    return jsonpOnce(params).catch(function (e) {
+    return requestOnce(params).catch(function (e) {
       if (triesLeft <= 0) { throw e; }
       return new Promise(function (r) { setTimeout(r, delay); })
         .then(function () { return jsonpWithRetry(params, triesLeft - 1, delay * 2); });
@@ -143,10 +197,40 @@
     if (notConfigured()) {
       return Promise.reject(new Error('The portal backend URL is not configured yet (PORTAL_ENDPOINT in js/portal.js).'));
     }
+    var token = getToken();
     return new Promise(function (resolve, reject) {
-      jsonpQueue.push({ params: params, retryable: isRetryableRead(params), resolve: resolve, reject: reject });
+      jsonpQueue.push({ params: withToken(params, token), retryable: isRetryableRead(params), resolve: resolve, reject: reject });
       pumpJsonpQueue();
+    }).then(function (data) {
+      if (data && data.code === 'AUTH') {
+        // Let the caller finish first, then send them to the login page.
+        if (getEmail() && getToken() === token) { setTimeout(function () { sessionExpired(token); }, 0); }
+        throw new Error('Please log in again.');
+      }
+      return data;
     });
+  }
+
+  function withToken(params, token) {
+    if (!token) { return params; }
+    var out = { token: token };
+    Object.keys(params).forEach(function (k) { out[k] = params[k]; });
+    return out;
+  }
+
+  // The backend no longer accepts this login (expired, PIN changed, or signed in
+  // before login tokens existed): forget it and ask for the PIN again.
+  function sessionExpired(token) {
+    if (!getEmail() || getToken() !== token) { return; } // already handled
+    var email = getEmail();
+    stopNotifPolling();
+    clearSession(); // saved copies stay, but open only after this email logs in again
+    offline.closeViewer();
+    document.querySelectorAll('.pmodal').forEach(function (m) { m.hidden = true; });
+    $('logEmail').value = email;
+    $('logPin').value = '';
+    showView('login-view');
+    status('err', 'For your security, please log in again.');
   }
 
   // no-cors POST for uploads. Resolves once Apps Script has processed the request;
@@ -159,7 +243,7 @@
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(withToken(payload, getToken()))
     });
   }
 
@@ -175,7 +259,7 @@
   // ============================================================
   // ROUTING
   // ============================================================
-  var VIEWS = ['home-view', 'register-view', 'login-view', 'client-dashboard-view', 'admin-dashboard-view', 'life-view'];
+  var VIEWS = ['home-view', 'register-view', 'login-view', 'forgot-view', 'client-dashboard-view', 'admin-dashboard-view', 'life-view'];
 
   function setNav(view) {
     var onClient = view === 'client-dashboard-view';
@@ -194,6 +278,8 @@
     clearStatus();
     VIEWS.forEach(function (v) { var n = $(v); if (n) { n.hidden = (v !== id); } });
     setNav(id);
+    if (id !== 'login-view') { endGoogleLink(); }
+    if (id === 'login-view' || id === 'register-view') { loadGoogle(); drawGoogle(); }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -229,9 +315,17 @@
     gasGet({ action: 'register', firstName: first, lastName: last, email: email, phone: phone, dob: dob, pin: pin })
       .then(function (data) {
         if (data && data.status === 'success') {
-          setSession(email, first);
+          setSession(email, first, data.token);
+          offline.wipe(email).catch(function () {});
           status('ok', 'Account created — welcome!');
           route();
+        } else if (data && data.status === 'verify') {
+          // This email already has records with Kevin: prove it with an emailed code.
+          resetEmail = email;
+          showForgotStep(true);
+          $('resetSent').textContent = 'Your account is almost ready. We sent a 6-digit code to ' + email +
+            ' to confirm it is yours. Enter it here and choose your PIN. The code works for 10 minutes; check spam too.';
+          showView('forgot-view');
         } else {
           fieldErr(err, (data && data.message) || 'Could not register. Please try again.');
         }
@@ -243,6 +337,13 @@
   // ============================================================
   // LOGIN
   // ============================================================
+  function finishLogin(email, data) {
+    endGoogleLink();
+    setSession(email, data.firstName || '', data.token);
+    offline.wipe(email).catch(function () {}); // another person's saved copies don't stay
+    route();
+  }
+
   $('loginForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var err = $('loginErr'); err.hidden = true;
@@ -252,11 +353,13 @@
     if (!/^[0-9]{4}$/.test(pin)) { return fieldErr(err, 'Your PIN must be exactly 4 digits.'); }
 
     var btn = $('loginBtn'); btn.disabled = true; btn.textContent = 'Logging in…';
-    gasGet({ action: 'login', email: email, pin: pin })
+    var ask = googleCredential
+      ? { action: 'googleLogin', credential: googleCredential, pin: pin }
+      : { action: 'login', email: email, pin: pin };
+    gasGet(ask)
       .then(function (data) {
         if (data && data.status === 'success') {
-          setSession(email, data.firstName || '');
-          route();
+          finishLogin(email, data);
         } else {
           fieldErr(err, (data && data.message) || 'Incorrect email or PIN.');
         }
@@ -266,8 +369,196 @@
   });
 
   // ============================================================
+  // SIGN IN WITH GOOGLE — Google's script draws the button and hands us an ID token;
+  // the Apps Script checks it and logs in the account with that email.
+  // ============================================================
+  var googleState = 'off'; // off | loading | ready
+  var googleBusy = false;
+  var googleCredential = ''; // held only while we ask for the PIN of a first-time link
+
+  function loadGoogle() {
+    if (!GOOGLE_CLIENT_ID || googleState !== 'off') { return; }
+    googleState = 'loading';
+    var s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = function () {
+      if (!(window.google && google.accounts && google.accounts.id)) { googleState = 'off'; return; }
+      google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: onGoogle, ux_mode: 'popup' });
+      googleState = 'ready';
+      drawGoogle();
+    };
+    // Blocked or offline: the button just never appears; PIN login is unaffected.
+    s.onerror = function () { googleState = 'off'; s.remove(); };
+    document.head.appendChild(s);
+  }
+
+  // The button needs a real width, so it is drawn once its view is visible.
+  function drawGoogle() {
+    if (googleState !== 'ready') { return; }
+    [['login-view', 'googleLogin', 'signin_with'], ['register-view', 'googleRegister', 'signup_with']].forEach(function (g) {
+      var box = $(g[1]), slot = box.querySelector('.portal-google-btn');
+      if ($(g[0]).hidden || slot.childElementCount) { return; }
+      box.hidden = false;
+      google.accounts.id.renderButton(slot, {
+        type: 'standard', theme: 'outline', size: 'large', text: g[2], logo_alignment: 'center',
+        width: Math.max(200, Math.min(400, Math.floor(slot.clientWidth)))
+      });
+    });
+  }
+
+  function endGoogleLink() {
+    googleCredential = '';
+    $('googleLinkNote').hidden = true;
+    $('logEmail').readOnly = false;
+  }
+
+  function onGoogle(resp) {
+    if (googleBusy || !resp || !resp.credential) { return; }
+    googleBusy = true;
+    var onRegister = !$('register-view').hidden;
+    var err = $(onRegister ? 'registerErr' : 'loginErr'); err.hidden = true;
+    endGoogleLink();
+    status('info', 'Signing you in with Google…');
+    gasGet({ action: 'googleLogin', credential: resp.credential })
+      .then(function (data) {
+        clearStatus();
+        if (data && data.status === 'success') { finishLogin(data.email, data); return; }
+        if (data && data.code === 'no_account') {
+          // Carry over what Google told us; phone, date of birth and PIN are still theirs to fill.
+          $('regEmail').value = data.email || '';
+          $('regFirst').value = data.firstName || '';
+          $('regLast').value = data.lastName || '';
+          showView('register-view');
+          $('registerErr').hidden = true;
+          status('ok', 'No account yet for ' + data.email + '. Add your phone number and choose a PIN to create one.');
+          return;
+        }
+        if (data && data.code === 'pin_needed') {
+          showView('login-view');
+          googleCredential = resp.credential;
+          $('logEmail').value = data.email;
+          $('logEmail').readOnly = true;
+          $('logPin').value = '';
+          $('loginErr').hidden = true;
+          $('googleLinkNote').textContent = data.message;
+          $('googleLinkNote').hidden = false;
+          $('logPin').focus();
+          return;
+        }
+        fieldErr(err, (data && data.message) || 'Google sign-in did not work. Please log in with your PIN.');
+      })
+      .catch(function (e2) { clearStatus(); fieldErr(err, e2.message || 'Network error. Please try again.'); })
+      .then(function () { googleBusy = false; });
+  }
+
+  // ============================================================
+  // FORGOT PIN — step 1 emails a 6-digit code, step 2 swaps it for a new PIN.
+  // ============================================================
+  var resetEmail = '';
+
+  function showForgotStep(sent) {
+    $('forgotForm').hidden = sent;
+    $('resetForm').hidden = !sent;
+    $('forgotErr').hidden = true;
+    $('resetErr').hidden = true;
+    $('resetForm').reset();
+  }
+
+  $('forgotOpen').addEventListener('click', function () {
+    showForgotStep(false);
+    $('fgEmail').value = $('logEmail').value.trim();
+    showView('forgot-view');
+  });
+  $('forgotAgain').addEventListener('click', function () { showForgotStep(false); });
+
+  $('forgotForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var err = $('forgotErr'); err.hidden = true;
+    var email = $('fgEmail').value.trim();
+    if (!EMAIL_RE.test(email)) { return fieldErr(err, 'Please enter a valid email address.'); }
+
+    function codeStep() {
+      resetEmail = email;
+      showForgotStep(true);
+      $('resetSent').textContent = 'If ' + email + ' is registered, a 6-digit code is on its way. It works for 10 minutes. ' +
+        'Check your spam folder too, and wait a minute before asking for another.';
+    }
+    var btn = $('forgotBtn'); btn.disabled = true; btn.textContent = 'Sending…';
+    gasGet({ action: 'requestPinReset', email: email })
+      .then(function (data) {
+        if (data && data.status === 'success') { codeStep(); }
+        else { fieldErr(err, (data && data.message) || 'Could not send the code. Please try again.'); }
+      })
+      .catch(function (e2) {
+        // A slow reply usually still means the email went out, so let them enter the code.
+        if (/timed out/.test(e2.message || '')) { codeStep(); return; }
+        fieldErr(err, e2.message || 'Network error. Please try again.');
+      })
+      .then(function () { btn.disabled = false; btn.textContent = 'Send code'; });
+  });
+
+  $('resetForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var err = $('resetErr'); err.hidden = true;
+    var code = $('fgCode').value.trim();
+    var pin = $('fgPin').value;
+    if (!/^[0-9]{6}$/.test(code)) { return fieldErr(err, 'Please enter the 6-digit code from the email.'); }
+    if (!/^[0-9]{4}$/.test(pin)) { return fieldErr(err, 'Your new PIN must be exactly 4 digits.'); }
+    if (pin !== $('fgPin2').value) { return fieldErr(err, 'The two PINs do not match.'); }
+
+    var btn = $('resetBtn'); btn.disabled = true; btn.textContent = 'Saving…';
+    gasGet({ action: 'resetPin', email: resetEmail, code: code, pin: pin })
+      .then(function (data) {
+        if (data && data.status === 'success') {
+          showForgotStep(false);
+          $('logEmail').value = resetEmail;
+          $('logPin').value = '';
+          $('loginErr').hidden = true;
+          showView('login-view');
+          status('ok', 'Your PIN has been changed. Log in with the new one.');
+        } else {
+          fieldErr(err, (data && data.message) || 'Could not change the PIN. Please try again.');
+        }
+      })
+      .catch(function (e2) { fieldErr(err, e2.message || 'Network error. Please try again.'); })
+      .then(function () { btn.disabled = false; btn.textContent = 'Save new PIN'; });
+  });
+
+  // ============================================================
   // CLIENT DASHBOARD
   // ============================================================
+  // Three-dot menu at the end of a document row. Delete sits inside it, away from
+  // the document link, so it can't be tapped by mistake. onDelete receives the
+  // three-dot button, which callers disable while the request is running.
+  var openDocMenu = null; // { wrap, close } of the one open menu
+  function closeDocMenu() { if (openDocMenu) { openDocMenu.close(); } }
+  function docMenu(fileName, onDelete) {
+    var wrap = el('div', 'portal-doc-menu');
+    var btn = el('button', 'portal-doc-menubtn', '⋮'); btn.type = 'button';
+    btn.setAttribute('aria-label', 'More options for ' + (fileName || 'document'));
+    btn.setAttribute('aria-expanded', 'false');
+    var pop = el('div', 'portal-doc-menupop'); pop.hidden = true;
+    var del = el('button', 'portal-doc-del', 'Delete'); del.type = 'button';
+    del.setAttribute('aria-label', 'Delete ' + (fileName || 'document'));
+    pop.appendChild(del);
+    wrap.appendChild(btn); wrap.appendChild(pop);
+
+    function close() { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); openDocMenu = null; }
+    btn.addEventListener('click', function () {
+      var wasOpen = !pop.hidden;
+      closeDocMenu();
+      if (wasOpen) { return; }
+      pop.hidden = false; btn.setAttribute('aria-expanded', 'true');
+      openDocMenu = { wrap: wrap, close: close };
+    });
+    del.addEventListener('click', function () { close(); onDelete(btn); });
+    return wrap;
+  }
+  document.addEventListener('click', function (e) {
+    if (openDocMenu && !openDocMenu.wrap.contains(e.target)) { closeDocMenu(); }
+  });
+
   // readOnly hides the Delete control — used when a member views another family
   // member's or the POC's documents (they may view, not delete).
   function docRow(doc, readOnly) {
@@ -283,26 +574,174 @@
     if (metaBits.length) { main.appendChild(el('span', 'portal-doc-meta', metaBits.join(' · '))); }
     if (doc.linkedViaFamily) { main.appendChild(el('span', 'portal-doc-tag', 'Linked via Family Account')); }
     li.appendChild(main);
+    if (doc.fileURL) { li.appendChild(offlineBtn(doc, a)); }
 
     if (readOnly) { return li; }
-    var del = el('button', 'portal-doc-del', 'Delete');
-    del.type = 'button';
-    del.setAttribute('aria-label', 'Delete ' + (doc.fileName || 'document'));
-    del.addEventListener('click', function () { deleteDoc(doc, del); });
-    li.appendChild(del);
+    li.appendChild(docMenu(doc.fileName, function (btn) { deleteDoc(doc, btn); }));
     return li;
   }
 
   function deleteDoc(doc, btn) {
     if (!doc || !doc.fileURL) { return; }
-    if (!window.confirm('Delete "' + (doc.fileName || 'this document') + '"? It will be removed from your portal.')) { return; }
-    btn.disabled = true; btn.textContent = 'Deleting…';
-    gasGet({ action: 'deleteDocument', email: getEmail(), fileURL: doc.fileURL })
-      .then(function (data) {
-        if (data && data.status === 'success') { status('ok', 'Deleted.'); loadDocuments(); }
-        else { status('err', (data && data.message) || 'Could not delete.'); btn.disabled = false; btn.textContent = 'Delete'; }
+    portalConfirm('Delete "' + (doc.fileName || 'this document') + '"? It will be removed from your portal.', { yes: 'Delete' }).then(function (ok) {
+      if (!ok) { return; }
+      btn.disabled = true;
+      status('info', 'Deleting…');
+      gasGet({ action: 'deleteDocument', email: getEmail(), fileURL: doc.fileURL })
+        .then(function (data) {
+          if (data && data.status === 'success') { status('ok', 'Deleted.'); removeSaved(doc.fileURL); loadDocuments(); }
+          else { status('err', (data && data.message) || 'Could not delete.'); btn.disabled = false; }
+        })
+        .catch(function (e2) { status('err', e2.message || 'Could not delete.'); btn.disabled = false; });
+    });
+  }
+
+  // ============================================================
+  // OFFLINE POLICIES — copies kept on this device (js/portal-offline.js). Each
+  // document row gets a "Save offline" button; saved ones are listed at the top of
+  // the Documents tab and open without internet.
+  // ============================================================
+  var savedDocs = {};   // fileURL → details of the copy on this device
+  var savingDocs = {};  // fileURL → true while its copy is being fetched
+
+  function offlineBtn(doc, link) {
+    var b = el('button', 'portal-doc-offline');
+    b.type = 'button';
+    b._doc = doc;
+    paintOfflineBtn(b);
+    b.addEventListener('click', function () {
+      if (savedDocs[doc.fileURL]) { openSaved(doc.fileURL); } else { saveOffline(doc); }
+    });
+    // Without internet the normal link can't open, so use the saved copy.
+    link.addEventListener('click', function (e) {
+      if (!navigator.onLine && savedDocs[doc.fileURL]) { e.preventDefault(); openSaved(doc.fileURL); }
+    });
+    return b;
+  }
+  function paintOfflineBtn(b) {
+    var url = b._doc.fileURL, saved = !!savedDocs[url];
+    b.disabled = !!savingDocs[url];
+    b.textContent = savingDocs[url] ? 'Saving…' : (saved ? '✓ Saved' : 'Save offline');
+    b.classList.toggle('is-saved', saved);
+    b.setAttribute('aria-label', (saved ? 'Open saved copy of ' : 'Save offline: ') + (b._doc.fileName || 'document'));
+  }
+  function paintOffline() {
+    document.querySelectorAll('.portal-doc-offline').forEach(paintOfflineBtn);
+    var urls = Object.keys(savedDocs), ul = $('savedList');
+    urls.sort(function (a, b) { return savedDocs[b].savedAt - savedDocs[a].savedAt; });
+    $('savedFolder').hidden = !urls.length;
+    $('savedHint').hidden = !offline.needsHomeScreen();
+    ul.innerHTML = '';
+    urls.forEach(function (url) {
+      var m = savedDocs[url], li = el('li'), main = el('div', 'portal-doc-main');
+      var name = el('button', 'linkbtn portal-saved-name', m.fileName); name.type = 'button';
+      name.addEventListener('click', function () { openSaved(url); });
+      main.appendChild(name);
+      var bits = [];
+      if (m.expiryDate) { bits.push((isDocExpired(m) ? 'Expired ' : 'Expires ') + fmtDate(m.expiryDate)); }
+      bits.push(formatBytes(m.size));
+      main.appendChild(el('span', 'portal-doc-meta', bits.join(' · ')));
+      li.appendChild(main);
+      var rm = el('button', 'linkbtn portal-saved-remove', 'Remove copy'); rm.type = 'button';
+      rm.setAttribute('aria-label', 'Remove the saved copy of ' + m.fileName + ' from this device');
+      rm.addEventListener('click', function () {
+        portalConfirm('This removes the copy on this device only. The policy stays in your portal.', { title: 'Remove saved copy?' })
+          .then(function (ok) { if (ok) { removeSaved(url); } });
+      });
+      li.appendChild(rm);
+      ul.appendChild(li);
+    });
+    paintConnection();
+  }
+  function paintConnection() {
+    var off = !navigator.onLine;
+    $('offlineBar').hidden = !off;
+    if (off) {
+      $('offlineBarText').textContent = Object.keys(savedDocs).length
+        ? 'No internet right now. Your saved policies still open.'
+        : 'No internet right now. Policies you save offline will open here next time.';
+      $('offlineBarBtn').hidden = !Object.keys(savedDocs).length;
+    }
+  }
+  function loadSaved() {
+    var me = getEmail();
+    savedDocs = {};
+    return offline.list(me).catch(function () { return []; }).then(function (all) {
+      if (getEmail() !== me) { return; }
+      all.forEach(function (m) { savedDocs[m.fileURL] = m; });
+      paintOffline();
+    });
+  }
+  function openSaved(url) {
+    offline.view(getEmail(), url).catch(function (e) {
+      status('err', (e && e.message) || 'Could not open the saved copy.');
+      loadSaved();
+    });
+  }
+  function removeSaved(url) {
+    if (!savedDocs[url]) { return Promise.resolve(); }
+    return offline.remove(getEmail(), url).then(function () { delete savedDocs[url]; paintOffline(); })
+      .catch(function () { status('err', 'Could not remove the saved copy.'); });
+  }
+  function saveOffline(doc) {
+    var me = getEmail(), url = doc.fileURL;
+    if (savingDocs[url]) { return; }
+    if (!navigator.onLine) { status('err', 'You need internet to save a policy. Please try again when you are connected.'); return; }
+    savingDocs[url] = true;
+    paintOffline();
+    offline.prepareViewer()
+      .then(function () { return gasGet({ action: 'getFileData', email: me, fileURL: url }); })
+      .then(function (r) {
+        if (!r || r.status !== 'success' || !r.data) { throw new Error((r && r.message) || 'Could not save this policy.'); }
+        if (getEmail() !== me) { return; } // logged out meanwhile: keep nothing
+        var own = clientDocsCache.some(function (d) { return d.fileURL === url; });
+        return offline.save(me, { fileURL: url, fileName: doc.fileName || r.fileName, expiryDate: doc.expiryDate, own: own },
+          r.mimeType, b64Bytes(r.data)).then(function (m) {
+          if (getEmail() !== me) { return offline.remove(me, url); }
+          savedDocs[url] = m;
+          if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); }
+          status('ok', 'Saved. You can open it without internet.');
+        });
       })
-      .catch(function (e2) { status('err', e2.message || 'Could not delete.'); btn.disabled = false; btn.textContent = 'Delete'; });
+      .catch(function (e) {
+        if (!getEmail()) { return; }
+        var full = e && e.name === 'QuotaExceededError';
+        status('err', full ? 'This device is out of space. Free some space and try again.' : (e && e.message) || 'Could not save this policy.');
+      })
+      .then(function () { delete savingDocs[url]; paintOffline(); });
+  }
+  function b64Bytes(b64) {
+    var bin = atob(b64), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out.buffer;
+  }
+  // A document taken off this account (deleted, or shared by mistake) loses its saved
+  // copy too. Only for the account's own list: family documents aren't in it.
+  function pruneSaved(documents) {
+    if (!documents || documents.status !== 'success') { return; }
+    Object.keys(savedDocs).forEach(function (url) {
+      if (savedDocs[url].own && !documents.documents.some(function (d) { return d.fileURL === url; })) { removeSaved(url); }
+    });
+  }
+  window.addEventListener('online', paintConnection);
+  window.addEventListener('offline', paintConnection);
+  $('offlineBarBtn').addEventListener('click', function () { switchTab('tab-documents'); });
+
+  // Logging out also removes the saved copies and the remembered portal data.
+  function logout() {
+    var n = Object.keys(savedDocs).length;
+    var ask = n ? portalConfirm('Your ' + (n === 1 ? 'saved policy' : n + ' saved policies') + ' will be removed from this device. You can save again after logging in.',
+      { title: 'Log out?', yes: 'Log out' }) : Promise.resolve(true);
+    ask.then(function (ok) {
+      if (!ok) { return; }
+      stopNotifPolling();
+      try { localStorage.removeItem(bootCacheKey()); } catch (e) {}
+      clearSession();
+      savedDocs = {};
+      paintOffline();
+      showView('home-view');
+      offline.wipe().catch(function () { status('err', 'Could not remove the saved policies from this device.'); });
+    });
   }
 
   // "Your Policies" (admin-sent documents) split into Active / Expired by each
@@ -332,7 +771,8 @@
     switchTab('tab-home');
     closeAllPanels();
     setDocsLoading();
-    loadBootstrap();
+    var saved = loadSaved();
+    loadBootstrap(saved);
     startNotifPolling();
     maybeShowPushOptin();
   }
@@ -367,7 +807,7 @@
   // ONE cold-load round-trip replacing the old 5–6 separate JSONP reads (the dominant
   // load latency), now with stale-while-revalidate: paint from the local cache first
   // (no blank screen / timeout on a normal open), then refresh in the background.
-  function loadBootstrap() {
+  function loadBootstrap(saved) {
     var cached = readBootCache();
     var shownCache = false;
     if (cached && cached.status === 'success') {
@@ -380,6 +820,7 @@
         if (b && b.status === 'success') {
           applyBootstrap(b);
           writeBootCache(b);
+          saved.then(function () { pruneSaved(b.documents); });
           clearStatus();
           return;
         }
@@ -1766,6 +2207,7 @@
     $('confirmTitle').textContent = opts.title || 'Are you sure?';
     $('confirmYes').textContent = opts.yes || 'Remove';
     $('modalConfirm').hidden = false;
+    $('confirmNo').focus(); // a stray Enter cancels rather than confirms
     return new Promise(function (resolve) { confirmResolver = resolve; });
   }
   function closeConfirm(val) {
@@ -1798,23 +2240,20 @@
       if (bits.length) { main.appendChild(el('span', 'portal-doc-meta', bits.join(' · '))); }
       li.appendChild(main);
       // Soft delete (admin). Small payload → JSONP GET returns a readable status.
-      var del = el('button', 'portal-doc-del', '🗑'); del.type = 'button';
-      del.setAttribute('aria-label', 'Remove ' + (d.fileName || 'document'));
-      del.addEventListener('click', function () {
-        portalConfirm('Are you sure you want to remove this policy document from the user’s view?').then(function (ok) {
+      li.appendChild(docMenu(d.fileName, function (btn) {
+        portalConfirm('Remove "' + (d.fileName || 'this document') + '" from the client’s portal?').then(function (ok) {
           if (!ok) { return; }
-          del.disabled = true;
+          btn.disabled = true;
           gasGet({ action: 'deleteDocument', email: getEmail(), fileURL: d.fileURL })
             .then(function (r) {
               if (r && r.status === 'success') {
                 li.remove();
                 if (!ul.children.length) { ul.appendChild(el('li', 'portal-empty', emptyMsg)); }
-              } else { del.disabled = false; status('err', (r && r.message) || 'Could not remove.'); }
+              } else { btn.disabled = false; status('err', (r && r.message) || 'Could not remove.'); }
             })
-            .catch(function () { del.disabled = false; status('err', 'Could not remove the document.'); });
+            .catch(function () { btn.disabled = false; status('err', 'Could not remove the document.'); });
         });
-      });
-      li.appendChild(del);
+      }));
       ul.appendChild(li);
     });
   }
@@ -1969,11 +2408,11 @@
   menuToggle.addEventListener('click', openDrawer);
   overlay.addEventListener('click', closeDrawer);
   $('menuClose').addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeDrawer(); closeNotifCenter(); } });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeDrawer(); closeNotifCenter(); closeDocMenu(); } });
 
-  $('navLogout').addEventListener('click', function () { closeDrawer(); stopNotifPolling(); clearSession(); showView('home-view'); });
+  $('navLogout').addEventListener('click', function () { closeDrawer(); logout(); });
   // Client logout now lives on the Profile tab (below "Edit details").
-  $('profileLogoutBtn').addEventListener('click', function () { stopNotifPolling(); clearSession(); showView('home-view'); });
+  $('profileLogoutBtn').addEventListener('click', logout);
   $('navAbout').addEventListener('click', function () { $('modalAbout').hidden = false; });
   document.querySelectorAll('[data-close-modal]').forEach(function (b) {
     b.addEventListener('click', function () { b.closest('.pmodal').hidden = true; });
